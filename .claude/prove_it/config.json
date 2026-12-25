@@ -1,0 +1,20 @@
+{
+  "configEnv": "PROVE_IT_DIR",
+  "enabled": true,
+  "formatVersion": 3,
+  "taskAllowedTools": ["Read", "Glob", "Grep", "Bash", "WebFetch", "WebSearch"],
+  "tasks": [
+    {
+      "name": "fast-tests",
+      "type": "script",
+      "command": "./script/test_fast",
+      "triggers": ["pre-commit", "done"]
+    },
+    {
+      "name": "full-tests",
+      "type": "script",
+      "command": "./script/test",
+      "triggers": ["done"]
+    }
+  ]
+}

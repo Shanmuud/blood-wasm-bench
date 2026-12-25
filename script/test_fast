@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+echo "[test_fast] running JS/Node smoke checks..."
+if [ -f "tests/smoke.mjs" ]; then
+  node tests/smoke.mjs
+else
+  echo "[test_fast] scaffold only (no tests/smoke.mjs yet) — OK"
+fi

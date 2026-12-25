@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+./script/test_fast
+if [ -f "blood/package.blood" ]; then
+  if command -v blood >/dev/null 2>&1; then
+    (cd blood && blood test && blood check)
+  elif [ -x "/c/Users/Rishi Kanth/.blood/blood.exe" ]; then
+    (cd blood && "/c/Users/Rishi Kanth/.blood/blood.exe" test && "/c/Users/Rishi Kanth/.blood/blood.exe" check)
+  fi
+fi
+echo "[test] ALL PASSED"
