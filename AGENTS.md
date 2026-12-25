@@ -3,7 +3,7 @@
 Interactive browser benchmark comparing **Blood (`v0.0.23`) compiled to WebAssembly (`wasm32-unknown`)** vs pure **JavaScript** on real structured log/JSON scanning and numeric workloads, with live throughput + raw/gzipped `.wasm` size reporting.
 
 ## Toolchain & Syntax
-- **Blood binary:** `C:\Users\Rishi Kanth\.blood` (native Windows `v0.0.23` or `$HOME/.blood/bin/blood`).
+- **Blood binary:** `C:\Users\Rishi Kanth\.blood\bin\blood.exe` (native Windows `v0.0.23` already installed).
 - **ALWAYS read `.claude/skills/blood/SKILL.md`** and `.claude/skills/blood/references/traps.md` before writing any `.blood` code!
 - **Target:** `blood build --target wasm32-unknown --emit cdylib` (requires `wasm-ld` / LLVM on `PATH`).
 
