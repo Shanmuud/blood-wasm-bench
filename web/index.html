@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Blood v0.0.23 WebAssembly against fair byte-scanning JavaScript on structured JSONL logs, measured live in your browser.">
+  <title>Blood v0.0.23 WASM vs JavaScript</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main class="page">
+    <header class="hero">
+      <div class="hero-title">
+        <h1><span class="blood-text">Blood</span> v0.0.23 WASM <span class="vs">vs</span> <span class="js-text">JavaScript</span></h1>
+        <p>Pre-loaded WebAssembly linear memory vs fair byte-scanning JS on real structured JSONL logs.</p>
+      </div>
+      <dl class="metrics">
+        <div class="metric">
+          <dt>WASM raw size</dt>
+          <dd id="metric-raw">…</dd>
+          <dd class="metric-sub" id="metric-raw-sub">&nbsp;</dd>
+        </div>
+        <div class="metric">
+          <dt>WASM gzip size</dt>
+          <dd id="metric-gzip">…</dd>
+          <dd class="metric-sub">over the wire</dd>
+        </div>
+        <div class="metric">
+          <dt>Dataset</dt>
+          <dd id="metric-dataset">…</dd>
+          <dd class="metric-sub" id="metric-dataset-sub">&nbsp;</dd>
+        </div>
+        <div class="metric">
+          <dt>Runtime</dt>
+          <dd><span class="pill" id="runtime-status">Loading…</span></dd>
+          <dd class="metric-sub" id="runtime-sub">&nbsp;</dd>
+        </div>
+      </dl>
+    </header>
+
+    <div class="notice" id="fallback-notice" role="status" hidden>
+      <strong>WASM binary not loaded — JS-only baseline mode.</strong>
+      <span>Build it with <code>./script/build_wasm</code>, then reload. <span id="fallback-reason"></span></span>
+    </div>
+
+    <section class="controls" aria-label="Benchmark settings">
+      <div class="field">
+        <label for="rows">Dataset rows</label>
+        <select id="rows">
+          <option value="10000">10k</option>
+          <option value="50000">50k</option>
+          <option value="100000" selected>100k</option>
+          <option value="250000">250k</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="iterations">Timed iterations</label>
+        <select id="iterations">
+          <option value="5">5</option>
+          <option value="10" selected>10</option>
+          <option value="20">20</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="latency">Latency ≥ <output id="latency-value" for="latency">200 ms</output></label>
+        <input type="range" id="latency" min="0" max="1500" step="10" value="200">
+      </div>
+      <div class="field">
+        <label for="status">HTTP status</label>
+        <select id="status">
+          <option value="0">All ≥ 0</option>
+          <option value="400">4xx+ ≥ 400</option>
+          <option value="500" selected>5xx ≥ 500</option>
+          <option value="503">503+ ≥ 503</option>
+        </select>
+      </div>
+      <div class="field field-wide">
+        <label for="pattern">Pattern search</label>
+        <input type="text" id="pattern" value="upstream timeout" spellcheck="false" autocomplete="off">
+        <div class="chips" id="chips" role="group" aria-label="Pattern presets">
+          <button type="button" class="chip" data-needle="upstream timeout">upstream timeout</button>
+          <button type="button" class="chip" data-needle="db deadlock">db deadlock</button>
+          <button type="button" class="chip" data-needle="&quot;svc&quot;:&quot;payments&quot;">"svc":"payments"</button>
+          <button type="button" class="chip" data-needle="ERROR">ERROR</button>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" class="button button-primary" id="run-all" disabled>Run All Benchmarks</button>
+        <button type="button" class="button" id="copy" disabled>Copy Result for X</button>
+      </div>
+    </section>
+
+    <section class="summary" aria-labelledby="headline-label">
+      <div class="summary-main">
+        <p class="summary-label" id="headline-label">Blood WASM vs JavaScript</p>
+        <p class="headline" id="headline">—</p>
+        <p class="summary-note" id="headline-note">Press “Run All Benchmarks” to measure.</p>
+      </div>
+      <dl class="totals">
+        <div><dt class="blood-text">Blood WASM total</dt><dd id="total-wasm">—</dd></div>
+        <div><dt class="js-text">JavaScript total</dt><dd id="total-js">—</dd></div>
+        <div><dt>Upload to WASM memory</dt><dd id="upload-time">—</dd></div>
+      </dl>
+      <p class="progress" id="progress" role="status" aria-live="polite"></p>
+    </section>
+
+    <textarea id="share-fallback" class="share-fallback" rows="9" readonly aria-label="Benchmark result to copy" hidden></textarea>
+
+    <div class="cards">
+      <article class="card" id="card-filter" aria-labelledby="title-filter">
+        <header class="card-head">
+          <div>
+            <h2 id="title-filter">Log Filter</h2>
+            <p data-role="caption">Parse status + latency per line</p>
+          </div>
+          <button type="button" class="button button-small" data-role="rerun" aria-label="Re-run Log Filter" disabled>Re-run</button>
+        </header>
+        <p class="bars-title">Throughput · longer is faster</p>
+        <div class="bars" aria-hidden="true">
+          <span class="bar-label">Blood WASM</span><span class="track"><span class="bar bar-blood" data-role="bar-wasm"></span></span>
+          <span class="bar-label">JavaScript</span><span class="track"><span class="bar bar-js" data-role="bar-js"></span></span>
+        </div>
+        <table>
+          <thead><tr><td></td><th scope="col" class="blood-text">Blood WASM</th><th scope="col" class="js-text">JavaScript</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Median</th><td data-role="median-wasm">—</td><td data-role="median-js">—</td></tr>
+            <tr><th scope="row">Min</th><td data-role="min-wasm">—</td><td data-role="min-js">—</td></tr>
+            <tr><th scope="row">MB/s</th><td data-role="rate-wasm">—</td><td data-role="rate-js">—</td></tr>
+          </tbody>
+        </table>
+        <footer class="verdict">
+          <span class="pill" data-role="speedup">Not run</span>
+          <span class="pill parity" data-role="parity">Parity pending</span>
+        </footer>
+      </article>
+
+      <article class="card" id="card-checksum" aria-labelledby="title-checksum">
+        <header class="card-head">
+          <div>
+            <h2 id="title-checksum">FNV-1a Checksum</h2>
+            <p data-role="caption">32-bit hash over every byte</p>
+          </div>
+          <button type="button" class="button button-small" data-role="rerun" aria-label="Re-run FNV-1a Checksum" disabled>Re-run</button>
+        </header>
+        <p class="bars-title">Throughput · longer is faster</p>
+        <div class="bars" aria-hidden="true">
+          <span class="bar-label">Blood WASM</span><span class="track"><span class="bar bar-blood" data-role="bar-wasm"></span></span>
+          <span class="bar-label">JavaScript</span><span class="track"><span class="bar bar-js" data-role="bar-js"></span></span>
+        </div>
+        <table>
+          <thead><tr><td></td><th scope="col" class="blood-text">Blood WASM</th><th scope="col" class="js-text">JavaScript</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Median</th><td data-role="median-wasm">—</td><td data-role="median-js">—</td></tr>
+            <tr><th scope="row">Min</th><td data-role="min-wasm">—</td><td data-role="min-js">—</td></tr>
+            <tr><th scope="row">MB/s</th><td data-role="rate-wasm">—</td><td data-role="rate-js">—</td></tr>
+          </tbody>
+        </table>
+        <footer class="verdict">
+          <span class="pill" data-role="speedup">Not run</span>
+          <span class="pill parity" data-role="parity">Parity pending</span>
+        </footer>
+      </article>
+
+      <article class="card" id="card-pattern" aria-labelledby="title-pattern">
+        <header class="card-head">
+          <div>
+            <h2 id="title-pattern">Pattern Count</h2>
+            <p data-role="caption">Non-overlapping byte search</p>
+          </div>
+          <button type="button" class="button button-small" data-role="rerun" aria-label="Re-run Pattern Count" disabled>Re-run</button>
+        </header>
+        <p class="bars-title">Throughput · longer is faster</p>
+        <div class="bars" aria-hidden="true">
+          <span class="bar-label">Blood WASM</span><span class="track"><span class="bar bar-blood" data-role="bar-wasm"></span></span>
+          <span class="bar-label">JavaScript</span><span class="track"><span class="bar bar-js" data-role="bar-js"></span></span>
+        </div>
+        <table>
+          <thead><tr><td></td><th scope="col" class="blood-text">Blood WASM</th><th scope="col" class="js-text">JavaScript</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Median</th><td data-role="median-wasm">—</td><td data-role="median-js">—</td></tr>
+            <tr><th scope="row">Min</th><td data-role="min-wasm">—</td><td data-role="min-js">—</td></tr>
+            <tr><th scope="row">MB/s</th><td data-role="rate-wasm">—</td><td data-role="rate-js">—</td></tr>
+          </tbody>
+        </table>
+        <footer class="verdict">
+          <span class="pill" data-role="speedup">Not run</span>
+          <span class="pill parity" data-role="parity">Parity pending</span>
+        </footer>
+      </article>
+    </div>
+
+    <section class="details">
+      <div class="panel">
+        <h2>Dataset preview</h2>
+        <p>First 3 lines of the generated JSONL (Mulberry32, seed <code>0x1337BEEF</code>).</p>
+        <pre id="preview" tabindex="0" aria-label="First three dataset lines">Generating…</pre>
+      </div>
+      <div class="panel">
+        <h2>Methodology</h2>
+        <ul>
+          <li>Both sides read the same raw UTF-8 <code>Uint8Array</code> and return one <code>u32</code>.</li>
+          <li>JavaScript scans bytes directly: no <code>JSON.parse</code>, no line splitting, no per-line strings.</li>
+          <li>Each side searches its own best way: Blood calls <code>std.bytes.find</code>; JavaScript uses native <code>indexOf</code> and Boyer–Moore–Horspool skips. Speedups reflect those libraries as well as the runtimes.</li>
+          <li>2 warmup runs, then the median of N timed runs, alternating Blood and JS. A run shorter than 5 ms is repeated and averaged.</li>
+          <li>Data is copied into WASM linear memory once, outside the timed loop, and reported separately.</li>
+          <li>MB and KB are decimal. Numbers come from this browser on this machine.</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <noscript><p class="page">This benchmark needs JavaScript.</p></noscript>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
