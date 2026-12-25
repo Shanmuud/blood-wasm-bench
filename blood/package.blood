@@ -1,0 +1,8 @@
+Package {
+    name: "blood_bench"
+    version: "0.1.0"
+    // wasm-ld already exports linear `memory`. Do not add `--export-memory` to
+    // `ld_flags`: `common` flags also reach the native `blood test` link, where
+    // clang rejects it. tests/smoke.mjs checks the export.
+    ffi: Ffi { symbols: ["bench_*"] }
+}

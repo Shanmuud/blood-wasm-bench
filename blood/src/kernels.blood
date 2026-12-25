@@ -1,0 +1,79 @@
+namespace bench
+
+// The three benchmark kernels. They only borrow their input and never allocate.
+
+const STATUS_KEY: [u8; 9] = b"\"status\":"
+const MS_KEY: [u8; 5] = b"\"ms\":"
+
+const FNV_OFFSET_BASIS: u32 = 2166136261
+const FNV_PRIME: u32 = 16777619
+
+/// Counts the JSONL lines whose `"status"` is at least `min_status` and whose
+/// `"ms"` is at least `min_latency_ms`. A line missing either number never counts.
+priv fn count_slow_requests(buf: [u8], min_latency_ms: u32, min_status: u32) -> u32 {
+    let len = buf.len()
+    let matches: u32 = 0
+    let start: u64 = 0
+    while start < len {
+        let end = std.bytes.find_byte(buf, start, len, '\n')
+        if field_at_least(buf, start, end, STATUS_KEY, min_status) && field_at_least(buf, start, end, MS_KEY, min_latency_ms) {
+            matches += 1
+        }
+        start = end + 1
+    }
+    matches
+}
+
+/// Whether the number after the first `key` in `buf[from..to]` is at least `min`.
+/// Numbers of ten or more digits wrap modulo 2^32 rather than trapping.
+@overflow(wrap)
+priv fn field_at_least(buf: [u8], from: u64, to: u64, key: [u8], min: u32) -> bool {
+    let found = std.bytes.find(buf, from, to, key)
+    if found == to {
+        return false
+    }
+    let at = found + key.len()
+    while at < to && buf[at] == ' ' {
+        at += 1
+    }
+    let first_digit = at
+    let value: u32 = 0
+    while at < to && buf[at] >= '0' && buf[at] <= '9' {
+        value = value * 10 + (buf[at] - '0').to_u32()
+        at += 1
+    }
+    at > first_digit && value >= min
+}
+
+/// 32-bit FNV-1a over every byte.
+@overflow(wrap)
+priv fn fnv1a(buf: [u8]) -> u32 {
+    let len = buf.len()
+    let hash = FNV_OFFSET_BASIS
+    let at: u64 = 0
+    while at < len {
+        hash = (hash ^ buf[at].to_u32()) * FNV_PRIME
+        at += 1
+    }
+    hash
+}
+
+/// Counts non-overlapping occurrences of `needle`, scanning left to right.
+priv fn count_occurrences(buf: [u8], needle: [u8]) -> u32 {
+    let len = buf.len()
+    let step = needle.len()
+    if step == 0 || step > len {
+        return 0
+    }
+    let matches: u32 = 0
+    let at: u64 = 0
+    while at < len {
+        let found = std.bytes.find(buf, at, len, needle)
+        if found == len {
+            break
+        }
+        matches += 1
+        at = found + step
+    }
+    matches
+}
