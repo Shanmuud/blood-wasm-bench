@@ -81,23 +81,32 @@ export function generateLogDataset(lineCount = 100_000, seed = DEFAULT_SEED) {
 }
 
 // ------------------------------------------------------------------ pure-JS kernels
-// Same work as the WASM side: raw bytes in, one u32 out. No JSON.parse, no strings.
+// Same input and output as the WASM side: raw bytes in, one u32 out. No JSON.parse, no
+// strings. Blood searches with its standard library (std.bytes.find), so the JavaScript
+// gets the usual search speed-ups too instead of a byte-by-byte handicap.
 
 const ascii = (text) => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
-const STATUS_KEY = ascii('"status":');
-const MS_KEY = ascii('"ms":');
+
+/** A JSON key plus its Boyer-Moore-Horspool skip table. */
+function compileKey(text) {
+  const key = ascii(text);
+  const skip = new Uint8Array(256).fill(key.length);
+  for (let i = 0; i < key.length - 1; i++) skip[key[i]] = key.length - 1 - i;
+  return { key, skip };
+}
+
+const STATUS_KEY = compileKey('"status":');
+const MS_KEY = compileKey('"ms":');
 
 /** Integer after the first `key` inside [start, end), or -1 if there is none. */
-function readField(bytes, start, end, key) {
-  const first = key[0];
-  const keyLength = key.length;
-  const last = end - keyLength;
-  outer: for (let i = start; i <= last; i++) {
-    if (bytes[i] !== first) continue;
-    for (let j = 1; j < keyLength; j++) {
-      if (bytes[i + j] !== key[j]) continue outer;
-    }
-    let at = i + keyLength;
+function readField(bytes, start, end, { key, skip }) {
+  const tail = key.length - 1;
+  for (let i = start + tail; i < end; i += skip[bytes[i]]) {
+    if (bytes[i] !== key[tail]) continue;
+    let j = tail - 1;
+    while (j >= 0 && bytes[i - tail + j] === key[j]) j--;
+    if (j >= 0) continue;
+    let at = i + 1;
     while (at < end && bytes[at] === 0x20) at++;
     const digitsStart = at;
     let value = 0;
@@ -137,24 +146,40 @@ export function jsNumericChecksum(bytes) {
   return hash >>> 0;
 }
 
+/** Index of the needle byte that looks least common near the start of `bytes`. */
+function rarestOffset(bytes, needle) {
+  const seen = new Uint32Array(256);
+  const sample = Math.min(bytes.length, 4096);
+  for (let i = 0; i < sample; i++) seen[bytes[i]]++;
+  let best = 0;
+  for (let i = 1; i < needle.length; i++) {
+    if (seen[needle[i]] < seen[needle[best]]) best = i;
+  }
+  return best;
+}
+
 export function jsPatternCount(bytes, needle) {
   const size = needle.length;
   if (size === 0 || size > bytes.length) return 0;
-  const first = needle[0];
+  // Let the native indexOf jump between occurrences of one rare byte, then verify.
+  const offset = rarestOffset(bytes, needle);
+  const anchor = needle[offset];
   const last = bytes.length - size;
   let count = 0;
-  let i = 0;
-  while (i <= last) {
-    if (bytes[i] === first) {
-      let j = 1;
-      while (j < size && bytes[i + j] === needle[j]) j++;
-      if (j === size) {
-        count++;
-        i += size;
-        continue;
-      }
+  let from = 0;
+  while (from <= last) {
+    const hit = bytes.indexOf(anchor, from + offset);
+    if (hit === -1) break;
+    const start = hit - offset;
+    if (start > last) break;
+    let j = 0;
+    while (j < size && bytes[start + j] === needle[j]) j++;
+    if (j === size) {
+      count++;
+      from = start + size;
+    } else {
+      from = start + 1;
     }
-    i++;
   }
   return count >>> 0;
 }

@@ -201,7 +201,8 @@
         <h2>Methodology</h2>
         <ul>
           <li>Both sides read the same raw UTF-8 <code>Uint8Array</code> and return one <code>u32</code>.</li>
-          <li>JavaScript uses tight byte loops: no <code>JSON.parse</code>, no line splitting, no per-line strings.</li>
+          <li>JavaScript scans bytes directly: no <code>JSON.parse</code>, no line splitting, no per-line strings.</li>
+          <li>Each side searches its own best way: Blood calls <code>std.bytes.find</code>; JavaScript uses native <code>indexOf</code> and Boyer–Moore–Horspool skips. Speedups reflect those libraries as well as the runtimes.</li>
           <li>2 warmup runs, then the median of N timed runs, alternating Blood and JS. A run shorter than 5 ms is repeated and averaged.</li>
           <li>Data is copied into WASM linear memory once, outside the timed loop, and reported separately.</li>
           <li>MB and KB are decimal. Numbers come from this browser on this machine.</li>

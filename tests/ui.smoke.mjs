@@ -169,6 +169,50 @@ test('checksum: agrees with a BigInt FNV-1a reference on generated data', () => 
   assert.equal(jsNumericChecksum(bytes), Number(hash));
 });
 
+// The kernels skip ahead for speed, so compare them with byte-by-byte references
+// on small random inputs where near-misses and overlaps are common.
+function fuzzer(seed) {
+  let state = seed;
+  const next = (n) => {
+    state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+    return (state >>> 16) % n;
+  };
+  return { next, text: (alphabet, length) => Array.from({ length }, () => alphabet[next(alphabet.length)]).join('') };
+}
+
+test('pattern count: agrees with a naive reference on random inputs', () => {
+  const { next, text } = fuzzer(7);
+  for (let run = 0; run < 4000; run++) {
+    const hay = text('aab"c', next(60));
+    const needle = text('aab"c', 1 + next(5));
+    let expected = 0;
+    for (let i = 0; i + needle.length <= hay.length; ) {
+      if (hay.startsWith(needle, i)) { expected += 1; i += needle.length; } else i += 1;
+    }
+    assert.equal(jsPatternCount(enc(hay), enc(needle)), expected, JSON.stringify({ hay, needle }));
+  }
+});
+
+test('log filter: agrees with a string reference on random inputs', () => {
+  const { next, text } = fuzzer(11);
+  const pieces = ['"status":7', '"ms": 9', '"status":', '"ms":', '"status"', 'ms":', '":', ' ', '5', '0', '9', ',', '"', 's', '\n'];
+  const value = (line, key) => {
+    const at = line.indexOf(key);
+    const found = at === -1 ? null : /^ *([0-9]+)/.exec(line.slice(at + key.length));
+    return found ? Number(found[1]) : -1;
+  };
+  let matched = 0;
+  for (let run = 0; run < 4000; run++) {
+    const input = Array.from({ length: next(30) }, () => text(pieces, 1)).join('');
+    const expected = input
+      .split('\n')
+      .filter((line) => value(line, '"status":') >= 5 && value(line, '"ms":') >= 5).length;
+    matched += expected;
+    assert.equal(jsLogFilter(enc(input), 5, 5), expected, JSON.stringify(input));
+  }
+  assert.ok(matched > 50, `fuzz inputs rarely match (${matched})`);
+});
+
 // ---------------------------------------------------------------- WASM bridge
 
 /** A fake module whose allocator grows memory, detaching every older view. */
