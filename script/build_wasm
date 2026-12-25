@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Compiles blood/ to web/blood_bench.wasm and prints its raw and gzipped sizes.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# The LLVM installer on Windows does not add clang and wasm-ld to PATH.
+llvm_bin="/c/Program Files/LLVM/bin"
+if [ -d "$llvm_bin" ]; then
+  export PATH="$llvm_bin:$PATH"
+fi
+
+if command -v blood >/dev/null 2>&1; then
+  blood_bin="blood"
+elif [ -x "/c/Users/Rishi Kanth/.blood/bin/blood.exe" ]; then
+  blood_bin="/c/Users/Rishi Kanth/.blood/bin/blood.exe"
+else
+  echo "[build_wasm] blood not found on PATH or in ~/.blood/bin" >&2
+  exit 1
+fi
+
+mkdir -p "$root/web"
+cd "$root/blood"
+"$blood_bin" build blood_bench --target wasm32-unknown-unknown --emit cdylib --release --opt 3 \
+  -o ../web/blood_bench.wasm
+
+cd "$root"
+node -e '
+  const { readFileSync } = require("node:fs");
+  const { gzipSync } = require("node:zlib");
+  const wasm = readFileSync("web/blood_bench.wasm");
+  console.log(`[build_wasm] web/blood_bench.wasm: ${wasm.length} bytes raw, ` +
+    `${gzipSync(wasm, { level: 9 }).length} bytes gzipped`);
+'

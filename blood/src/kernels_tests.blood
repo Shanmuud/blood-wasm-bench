@@ -1,0 +1,148 @@
+namespace bench
+
+test "log filter counts a line meeting both thresholds" {
+    let line = "{\"ts\":1,\"level\":\"error\",\"status\":503,\"ms\":900,\"path\":\"/api\"}\n"
+    assert count_slow_requests(line, 500, 500) == 1
+}
+
+test "log filter thresholds are inclusive" {
+    assert count_slow_requests("{\"status\":500,\"ms\":250}\n", 250, 500) == 1
+}
+
+test "log filter rejects a status below the minimum" {
+    assert count_slow_requests("{\"status\":499,\"ms\":900}\n", 250, 500) == 0
+}
+
+test "log filter rejects a latency below the minimum" {
+    assert count_slow_requests("{\"status\":500,\"ms\":249}\n", 250, 500) == 0
+}
+
+test "log filter counts each matching line of realistic JSONL" {
+    let log = "{\"status\":200,\"ms\":12}\n{\"status\":500,\"ms\":800}\n{\"status\":404,\"ms\":700}\n{\"status\":502,\"ms\":3}\n"
+    assert count_slow_requests(log, 500, 400) == 2
+}
+
+test "log filter finds fields in either order" {
+    assert count_slow_requests("{\"ms\":80,\"status\":201}\n", 50, 200) == 1
+}
+
+test "log filter skips spaces after a key" {
+    assert count_slow_requests("{\"status\":   500, \"ms\":  90}\n", 50, 500) == 1
+}
+
+test "log filter does not skip tabs after a key" {
+    assert count_slow_requests("{\"status\":\t500,\"ms\":90}\n", 0, 0) == 0
+}
+
+test "log filter counts a final line without a newline" {
+    assert count_slow_requests("{\"status\":500,\"ms\":1}\n{\"status\":500,\"ms\":2}", 0, 500) == 2
+}
+
+test "log filter reads the next line from its first byte" {
+    assert count_slow_requests("\"status\":500,\"ms\":1\n\"status\":500,\"ms\":1", 1, 500) == 2
+}
+
+test "log filter returns zero for empty input" {
+    assert count_slow_requests("", 0, 0) == 0
+}
+
+test "log filter skips empty lines" {
+    assert count_slow_requests("\n\n{\"status\":1,\"ms\":1}\n\n", 0, 0) == 1
+}
+
+test "log filter rejects a line without status" {
+    assert count_slow_requests("{\"ms\":90}\n", 0, 0) == 0
+}
+
+test "log filter rejects a line without ms" {
+    assert count_slow_requests("{\"status\":200}\n", 0, 0) == 0
+}
+
+test "log filter rejects a value with no digits" {
+    assert count_slow_requests("{\"status\":\"200\",\"ms\":5}\n", 0, 0) == 0
+}
+
+test "log filter rejects a negative value" {
+    assert count_slow_requests("{\"status\":200,\"ms\":-5}\n", 0, 0) == 0
+}
+
+test "log filter only reads the first occurrence of a key" {
+    assert count_slow_requests("{\"ms\":null,\"ms\":9,\"status\":200}\n", 0, 0) == 0
+}
+
+test "log filter stops digits at the first non-digit" {
+    assert count_slow_requests("{\"status\":50x,\"ms\":7}\n", 7, 50) == 1
+}
+
+test "log filter does not pair fields across lines" {
+    assert count_slow_requests("{\"status\":500}\n{\"ms\":900}\n", 0, 0) == 0
+}
+
+test "log filter does not read digits past the end of a line" {
+    assert count_slow_requests("\"ms\":1,\"status\":\n500\n", 0, 0) == 0
+}
+
+test "log filter wraps oversized numbers modulo 2^32" {
+    let line = "{\"status\":4294967301,\"ms\":1}\n"
+    assert count_slow_requests(line, 0, 5) == 1
+    assert count_slow_requests(line, 0, 6) == 0
+}
+
+test "checksum of empty input is the FNV offset basis" {
+    assert fnv1a("") == 2166136261
+}
+
+test "checksum matches the FNV-1a vector for a" {
+    assert fnv1a("a") == 3826002220
+}
+
+test "checksum matches the FNV-1a vector for foobar" {
+    assert fnv1a("foobar") == 3214735720
+}
+
+test "checksum includes bytes above ASCII" {
+    let high: [u8; 1] = b"\xff"
+    let low: [u8; 1] = b"\x7f"
+    assert fnv1a(high) != fnv1a(low)
+}
+
+test "pattern count does not overlap matches in an even run" {
+    assert count_occurrences("aaaa", "aa") == 2
+}
+
+test "pattern count does not overlap matches in an odd run" {
+    assert count_occurrences("aaaaa", "aa") == 2
+}
+
+test "pattern count returns zero for an empty needle" {
+    assert count_occurrences("abc", "") == 0
+}
+
+test "pattern count returns zero for empty input" {
+    assert count_occurrences("", "a") == 0
+}
+
+test "pattern count returns zero for a needle longer than the input" {
+    assert count_occurrences("ab", "abc") == 0
+}
+
+test "pattern count matches a needle equal to the input" {
+    assert count_occurrences("abc", "abc") == 1
+}
+
+test "pattern count handles a single byte needle" {
+    assert count_occurrences("banana", "a") == 3
+}
+
+test "pattern count finds matches at both ends" {
+    assert count_occurrences("error ok error", "error") == 2
+}
+
+test "pattern count ignores a partial match at the end" {
+    assert count_occurrences("abcab", "abc") == 1
+}
+
+test "pattern count finds matches far apart in a long input" {
+    let text = "needle................................................................needle................................needle"
+    assert count_occurrences(text, "needle") == 3
+}
