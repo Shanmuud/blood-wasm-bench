@@ -6,3 +6,6 @@ if [ -f "tests/smoke.mjs" ]; then
 else
   echo "[test_fast] scaffold only (no tests/smoke.mjs yet) — OK"
 fi
+if [ -f "tests/ui.smoke.mjs" ]; then
+  node tests/ui.smoke.mjs
+fi
