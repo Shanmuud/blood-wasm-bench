@@ -114,6 +114,12 @@ test('log filter: requires at least one digit after the first key occurrence', (
   assert.equal(filter('{"status":x,"status":500,"ms":10}\n'), 0);
 });
 
+test('log filter: wraps 10+-digit values modulo 2^32 to match Blood u32 ABI', () => {
+  const line = enc('{"status":4294967301,"ms":1}\n');
+  assert.equal(jsLogFilter(line, 0, 5), 1);
+  assert.equal(jsLogFilter(line, 0, 6), 0);
+});
+
 test('log filter: field order does not matter', () => {
   assert.equal(filter('{"ms":300,"status":502}\n', 200, 500), 1);
 });

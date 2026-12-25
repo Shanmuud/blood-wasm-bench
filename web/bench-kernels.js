@@ -113,7 +113,7 @@ function readField(bytes, start, end, { key, skip }) {
     while (at < end) {
       const digit = bytes[at] - 0x30;
       if (digit < 0 || digit > 9) break;
-      value = value * 10 + digit;
+      value = (Math.imul(value, 10) + digit) >>> 0;
       at++;
     }
     return at === digitsStart ? -1 : value;
