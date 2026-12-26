@@ -1,0 +1,330 @@
+// A 16 x 8 interior with a 4-cell dark border: stride 24, 16 rows, 384 cells.
+
+priv fn air_scene() -> Vec<f32> {
+    let trans = Vec.filled<f32>(384u64, 0.0)
+    for y in 0u64..8u64 {
+        for x in 0u64..16u64 {
+            trans[cell(x, y)] = 0.955
+        }
+    }
+    trans
+}
+
+priv fn cell(x: u64, y: u64) -> u64 {
+    (y + 4u64) * 24u64 + x + 4u64
+}
+
+// Two rays of four steps: ray 0 walks right, ray 1 walks left.
+priv fn left_right() -> Vec<i32> {
+    [1i32, 2i32, 3i32, 4i32, -1i32, -2i32, -3i32, -4i32]
+}
+
+// Red accumulated at pixel (4, 2) by one frame over `trans`, lit by a lamp at (7, 2).
+priv fn lit_at_4_2(trans: Vec<f32>) -> f32 {
+    let emit_r = Vec.filled<f32>(384u64, 0.0)
+    let dark = Vec.filled<f32>(384u64, 0.0)
+    emit_r[cell(7u64, 2u64)] = 4.0
+    let br = Vec.filled<f32>(384u64, 0.0)
+    let bg = Vec.filled<f32>(384u64, 0.0)
+    let bb = Vec.filled<f32>(384u64, 0.0)
+    let ar = Vec.filled<f32>(128u64, 0.0)
+    let ag = Vec.filled<f32>(128u64, 0.0)
+    let ab = Vec.filled<f32>(128u64, 0.0)
+    let offsets = left_right()
+    let done = gi_frame(
+        emit_r,
+        dark,
+        dark,
+        trans,
+        mut br,
+        mut bg,
+        mut bb,
+        mut ar,
+        mut ag,
+        mut ab,
+        offsets,
+        16u32,
+        8u32,
+        24u32,
+        4u32,
+        2u32,
+        4u32,
+        1.0,
+        0.0,
+    )
+    assert done == 128u32
+    ar[2u64 * 16u64 + 4u64]
+}
+
+test "light reaches a pixel three steps away, attenuated by air" {
+    let got = lit_at_4_2(air_scene())
+    // Two air cells sit between the pixel and the lamp, and the two rays are averaged.
+    let want: f32 = 4.0 * 0.955 * 0.955 / 2.0
+    assert got > want - 0.0001 && got < want + 0.0001
+}
+
+test "a wall between lamp and pixel casts a full shadow" {
+    let trans = air_scene()
+    trans[cell(5u64, 2u64)] = 0.0
+    assert lit_at_4_2(trans) == 0.0
+}
+
+test "light bounces off a wall on the next frame" {
+    let trans = air_scene()
+    trans[cell(3u64, 2u64)] = 0.0
+    let emit = Vec.filled<f32>(384u64, 0.0)
+    let dark = Vec.filled<f32>(384u64, 0.0)
+    emit[cell(8u64, 2u64)] = 4.0
+    let br = Vec.filled<f32>(384u64, 0.0)
+    let bg = Vec.filled<f32>(384u64, 0.0)
+    let bb = Vec.filled<f32>(384u64, 0.0)
+    let ar = Vec.filled<f32>(128u64, 0.0)
+    let ag = Vec.filled<f32>(128u64, 0.0)
+    let ab = Vec.filled<f32>(128u64, 0.0)
+    let offsets = [1i32, 2i32, 3i32, 4i32, 5i32]
+    let done = render_gi_frame(
+        emit,
+        dark,
+        dark,
+        trans,
+        mut br,
+        mut bg,
+        mut bb,
+        mut ar,
+        mut ag,
+        mut ab,
+        offsets,
+        16u32,
+        8u32,
+        24u32,
+        4u32,
+        1u32,
+        5u32,
+        1.0,
+        1.0,
+    )
+    assert done == 128u32
+    // The wall face receives light and re-emits 45% of it; open air re-emits nothing.
+    let lit = ar[2u64 * 16u64 + 3u64]
+    assert lit > 0.0
+    assert br[cell(3u64, 2u64)] == lit * 0.45
+    assert br[cell(4u64, 2u64)] == 0.0
+}
+
+test "blend mixes the new frame into the accumulator" {
+    let trans = air_scene()
+    let emit = Vec.filled<f32>(384u64, 0.0)
+    let br = Vec.filled<f32>(384u64, 0.0)
+    let bg = Vec.filled<f32>(384u64, 0.0)
+    let bb = Vec.filled<f32>(384u64, 0.0)
+    let ar = Vec.filled<f32>(128u64, 8.0)
+    let ag = Vec.filled<f32>(128u64, 8.0)
+    let ab = Vec.filled<f32>(128u64, 8.0)
+    let offsets = left_right()
+    let done = render_gi_frame(
+        emit,
+        emit,
+        emit,
+        trans,
+        mut br,
+        mut bg,
+        mut bb,
+        mut ar,
+        mut ag,
+        mut ab,
+        offsets,
+        16u32,
+        8u32,
+        24u32,
+        4u32,
+        2u32,
+        4u32,
+        0.25,
+        0.0,
+    )
+    assert done == 128u32
+    assert ar[0u64] == 6.0
+}
+
+// Paints at (5, 3) with a radius that covers the centre and its four neighbours.
+priv fn stamp(mut er: Vec<f32>, mut eg: Vec<f32>, mut eb: Vec<f32>, mut trans: Vec<f32>, mode: u32) -> u32 {
+    brush(
+        mut er,
+        mut eg,
+        mut eb,
+        mut trans,
+        24u32,
+        4u32,
+        16u32,
+        8u32,
+        5.0,
+        3.0,
+        1.0,
+        2.0,
+        1.0,
+        0.5,
+        0.78,
+        mode,
+    )
+}
+
+test "each brush mode writes its own material" {
+    let er = Vec.filled<f32>(384u64, 0.0)
+    let eg = Vec.filled<f32>(384u64, 0.0)
+    let eb = Vec.filled<f32>(384u64, 0.0)
+    let trans = air_scene()
+    let at = cell(5u64, 3u64)
+
+    assert stamp(mut er, mut eg, mut eb, mut trans, 0u32) == 5u32
+    assert er[at] == 2.0 && eg[at] == 1.0 && eb[at] == 0.5 && trans[at] == 0.955
+    assert er[cell(6u64, 4u64)] == 0.0
+
+    assert stamp(mut er, mut eg, mut eb, mut trans, 1u32) == 5u32
+    assert er[at] == 0.0 && trans[at] == 0.0
+
+    assert stamp(mut er, mut eg, mut eb, mut trans, 2u32) == 5u32
+    let tint: f32 = 2.0 * 0.18
+    assert er[at] == tint && trans[at] == 0.78
+
+    assert stamp(mut er, mut eg, mut eb, mut trans, 3u32) == 5u32
+    assert er[at] == 0.0 && trans[at] == 0.955
+
+    assert stamp(mut er, mut eg, mut eb, mut trans, 9u32) == 0u32
+}
+
+test "tonemap writes opaque pixels, charcoal obsidian and a stable checksum" {
+    let zero = Vec.filled<f32>(384u64, 0.0)
+    let acc = Vec.filled<f32>(128u64, 0.0)
+    let trans = air_scene()
+    trans[cell(0u64, 0u64)] = 0.0
+    let fb = Vec.filled<u8>(512u64, 0u8)
+    let first = tonemap_rgba(acc, acc, acc, zero, zero, zero, trans, mut fb, 16u32, 8u32, 24u32, 4u32, 1.0)
+    // Unlit obsidian is #101016; unlit air is black; alpha is always 255.
+    assert fb[0u64] == 16u8 && fb[1u64] == 16u8 && fb[2u64] == 22u8 && fb[3u64] == 255u8
+    assert fb[4u64] == 0u8 && fb[7u64] == 255u8
+    let second = tonemap_rgba(acc, acc, acc, zero, zero, zero, trans, mut fb, 16u32, 8u32, 24u32, 4u32, 1.0)
+    assert first == second
+}
+
+// The budget traps on the first heap allocation made inside this call.
+@budget(max_heap_allocs: 0)
+priv fn frame_without_heap(
+    mut emit_r: Vec<f32>,
+    mut emit_g: Vec<f32>,
+    mut emit_b: Vec<f32>,
+    mut trans: Vec<f32>,
+    mut br: Vec<f32>,
+    mut bg: Vec<f32>,
+    mut bb: Vec<f32>,
+    mut ar: Vec<f32>,
+    mut ag: Vec<f32>,
+    mut ab: Vec<f32>,
+    mut fb: Vec<u8>,
+    offsets: Vec<i32>,
+) -> u32 {
+    let painted = brush(
+        mut emit_r,
+        mut emit_g,
+        mut emit_b,
+        mut trans,
+        24u32,
+        4u32,
+        16u32,
+        8u32,
+        5.0,
+        3.0,
+        2.0,
+        1.0,
+        1.0,
+        1.0,
+        0.78,
+        0u32,
+    )
+    let marched = gi_frame(
+        emit_r,
+        emit_g,
+        emit_b,
+        trans,
+        mut br,
+        mut bg,
+        mut bb,
+        mut ar,
+        mut ag,
+        mut ab,
+        offsets,
+        16u32,
+        8u32,
+        24u32,
+        4u32,
+        2u32,
+        4u32,
+        0.5,
+        1.0,
+    )
+    let hash = tonemap(ar, ag, ab, emit_r, emit_g, emit_b, trans, mut fb, 16u32, 8u32, 24u32, 4u32, 1.0)
+    assert hash != 0u32
+    painted + marched
+}
+
+test "a painted, rendered and tonemapped frame allocates nothing" {
+    let er = Vec.filled<f32>(384u64, 0.0)
+    let eg = Vec.filled<f32>(384u64, 0.0)
+    let eb = Vec.filled<f32>(384u64, 0.0)
+    let trans = air_scene()
+    let br = Vec.filled<f32>(384u64, 0.0)
+    let bg = Vec.filled<f32>(384u64, 0.0)
+    let bb = Vec.filled<f32>(384u64, 0.0)
+    let ar = Vec.filled<f32>(128u64, 0.0)
+    let ag = Vec.filled<f32>(128u64, 0.0)
+    let ab = Vec.filled<f32>(128u64, 0.0)
+    let fb = Vec.filled<u8>(512u64, 0u8)
+    let offsets = left_right()
+    let total = frame_without_heap(
+        mut er,
+        mut eg,
+        mut eb,
+        mut trans,
+        mut br,
+        mut bg,
+        mut bb,
+        mut ar,
+        mut ag,
+        mut ab,
+        mut fb,
+        offsets,
+    )
+    // A radius-2 brush covers 13 cells; the frame reports its 128 pixels.
+    assert total == 13u32 + 128u32
+}
+
+test "the exported brush clips to the interior and the probe stays flat" {
+    let er = Vec.filled<f32>(384u64, 0.0)
+    let eg = Vec.filled<f32>(384u64, 0.0)
+    let eb = Vec.filled<f32>(384u64, 0.0)
+    let trans = air_scene()
+    let before = probe_heap_allocs()
+    let changed = paint_brush(
+        mut er,
+        mut eg,
+        mut eb,
+        mut trans,
+        24u32,
+        4u32,
+        16u32,
+        8u32,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.78,
+        0u32,
+    )
+    assert changed == 3u32
+    assert probe_heap_allocs() == before
+}
+
+test "the overflow demo adds normally inside range" {
+    assert trigger_overflow_trap(20i32, 22i32) == 42i32
+}

@@ -1,0 +1,12 @@
+Package {
+    name: "bloodglow",
+    ffi: Ffi {
+        symbols: [
+            "render_gi_frame",
+            "tonemap_rgba",
+            "paint_brush",
+            "probe_heap_allocs",
+            "trigger_overflow_trap",
+        ],
+    },
+}
