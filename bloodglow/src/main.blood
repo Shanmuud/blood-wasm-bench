@@ -1,0 +1,509 @@
+// BLOODGLOW: CPU-only 2D global illumination for wasm32.
+//
+// Scene planes hold `stride * (h + 2 * pad)` cells. The padding is opaque and dark, so a
+// ray of up to `pad` steps never needs a bounds clamp. `acc` planes and the framebuffer
+// hold the `w * h` interior only. `w` must be a multiple of 4.
+//
+// web/js/gi-engine-js.js mirrors these kernels, and tests/verify_engine.mjs holds the two
+// within 1e-4 of each other. Change them together.
+
+// Four horizontal pixels march one ray direction together, so each step is contiguous
+// vector loads at one shared offset. A lane whose throughput drops to 0.01 is zeroed, which
+// makes the result independent of how pixels are grouped.
+// The bounce planes are always read: a `bounce_gain` of 0 adds nothing, and one loop keeps the
+// binary small.
+@inline(always)
+@overflow(wrap)
+priv fn march_rays(
+    emit_r: [f32],
+    emit_g: [f32],
+    emit_b: [f32],
+    trans_cell: [f32],
+    bounce_r: [f32],
+    bounce_g: [f32],
+    bounce_b: [f32],
+    mut acc_r: [f32],
+    mut acc_g: [f32],
+    mut acc_b: [f32],
+    ray_offsets: [i32],
+    w: u32,
+    h: u32,
+    stride: u32,
+    pad: u32,
+    n_rays: u32,
+    n_steps: u32,
+    blend: f32,
+    bounce_gain: f32,
+) {
+    let zero = std.simd.f32x4.splat(0.0)
+    let one = std.simd.f32x4.splat(1.0)
+    let eps = std.simd.f32x4.splat(0.01)
+    let gain = std.simd.f32x4.splat(bounce_gain)
+    let rays: u32 = if n_rays > 0u32 { n_rays } else { 1u32 }
+    let inv_rays = std.simd.f32x4.splat(1.0 / rays.to_f32())
+    let fresh = blend >= 1.0
+    let mix = std.simd.f32x4.splat(blend)
+    let keep = std.simd.f32x4.splat(1.0 - blend)
+    // Viewing every plane at one shared length folds the per-plane bounds checks of a ray
+    // step into one.
+    let cells = (stride * (h + pad * 2u32)).to_u64()
+    let er_p = emit_r[0u64..cells]
+    let eg_p = emit_g[0u64..cells]
+    let eb_p = emit_b[0u64..cells]
+    let t_p = trans_cell[0u64..cells]
+    let br_p = bounce_r[0u64..cells]
+    let bg_p = bounce_g[0u64..cells]
+    let bb_p = bounce_b[0u64..cells]
+    for y in 0u32..h {
+        let row: u32 = (y + pad) * stride + pad
+        for group in 0u32..w / 4u32 {
+            let x: u32 = group * 4u32
+            let base: i32 = (row + x).to_i32()
+            let rad_r = zero
+            let rad_g = zero
+            let rad_b = zero
+            for r in 0u32..n_rays {
+                let through = one
+                let first: u32 = r * n_steps
+                for s in 0u32..n_steps {
+                    let at = (base + ray_offsets[(first + s).to_u64()]).to_u64()
+                    let er = std.simd.f32x4.load_slice(er_p, at)
+                    let eg = std.simd.f32x4.load_slice(eg_p, at)
+                    let eb = std.simd.f32x4.load_slice(eb_p, at)
+                    er += std.simd.f32x4.load_slice(br_p, at) * gain
+                    eg += std.simd.f32x4.load_slice(bg_p, at) * gain
+                    eb += std.simd.f32x4.load_slice(bb_p, at) * gain
+                    rad_r += through * er
+                    rad_g += through * eg
+                    rad_b += through * eb
+                    through = through * std.simd.f32x4.load_slice(t_p, at)
+                    let alive = through > eps
+                    if !std.simd.boolx4.any(alive) {
+                        break
+                    }
+                    through = std.simd.f32x4.select(alive, through, zero)
+                }
+            }
+            let i = (y * w + x).to_u64()
+            let new_r = rad_r * inv_rays
+            let new_g = rad_g * inv_rays
+            let new_b = rad_b * inv_rays
+            if !fresh {
+                new_r = std.simd.f32x4.load_slice(acc_r, i) * keep + new_r * mix
+                new_g = std.simd.f32x4.load_slice(acc_g, i) * keep + new_g * mix
+                new_b = std.simd.f32x4.load_slice(acc_b, i) * keep + new_b * mix
+            }
+            std.simd.f32x4.store_slice(new_r, mut acc_r, i)
+            std.simd.f32x4.store_slice(new_g, mut acc_g, i)
+            std.simd.f32x4.store_slice(new_b, mut acc_b, i)
+        }
+    }
+}
+
+// Light arriving on opaque surfaces becomes next frame's one-bounce emission.
+@inline(always)
+@overflow(wrap)
+priv fn update_bounce(
+    trans_cell: [f32],
+    acc_r: [f32],
+    acc_g: [f32],
+    acc_b: [f32],
+    mut bounce_r: [f32],
+    mut bounce_g: [f32],
+    mut bounce_b: [f32],
+    w: u32,
+    h: u32,
+    stride: u32,
+    pad: u32,
+) {
+    let zero = std.simd.f32x4.splat(0.0)
+    let one = std.simd.f32x4.splat(1.0)
+    let half = std.simd.f32x4.splat(0.5)
+    let albedo = std.simd.f32x4.splat(0.45)
+    for y in 0u32..h {
+        let row: u32 = (y + pad) * stride + pad
+        for group in 0u32..w / 4u32 {
+            let x: u32 = group * 4u32
+            let cell = (row + x).to_u64()
+            let i = (y * w + x).to_u64()
+            let t = std.simd.f32x4.load_slice(trans_cell, cell)
+            let wall = t < half
+            let solid = one - t
+            let br = std.simd.f32x4.load_slice(acc_r, i) * solid * albedo
+            let bg = std.simd.f32x4.load_slice(acc_g, i) * solid * albedo
+            let bb = std.simd.f32x4.load_slice(acc_b, i) * solid * albedo
+            std.simd.f32x4.store_slice(std.simd.f32x4.select(wall, br, zero), mut bounce_r, cell)
+            std.simd.f32x4.store_slice(std.simd.f32x4.select(wall, bg, zero), mut bounce_g, cell)
+            std.simd.f32x4.store_slice(std.simd.f32x4.select(wall, bb, zero), mut bounce_b, cell)
+        }
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn gi_frame(
+    emit_r: [f32],
+    emit_g: [f32],
+    emit_b: [f32],
+    trans_cell: [f32],
+    mut bounce_r: [f32],
+    mut bounce_g: [f32],
+    mut bounce_b: [f32],
+    mut acc_r: [f32],
+    mut acc_g: [f32],
+    mut acc_b: [f32],
+    ray_offsets: [i32],
+    w: u32,
+    h: u32,
+    stride: u32,
+    pad: u32,
+    n_rays: u32,
+    n_steps: u32,
+    blend: f32,
+    bounce_gain: f32,
+) -> u32 {
+    march_rays(
+        emit_r,
+        emit_g,
+        emit_b,
+        trans_cell,
+        bounce_r,
+        bounce_g,
+        bounce_b,
+        mut acc_r,
+        mut acc_g,
+        mut acc_b,
+        ray_offsets,
+        w,
+        h,
+        stride,
+        pad,
+        n_rays,
+        n_steps,
+        blend,
+        bounce_gain,
+    )
+    update_bounce(
+        trans_cell,
+        acc_r,
+        acc_g,
+        acc_b,
+        mut bounce_r,
+        mut bounce_g,
+        mut bounce_b,
+        w,
+        h,
+        stride,
+        pad,
+    )
+    w * h
+}
+
+// Algebraic Reinhard followed by a quadratic gamma (no sqrt or pow), lifted onto a display
+// floor, rounded to the nearest byte. The float-to-integer conversion saturates.
+@inline(always)
+@overflow(wrap)
+priv fn shade(v: f32, exposure: f32, floor: f32) -> u32 {
+    let m = v * exposure
+    let c = m / (1.0 + m)
+    let lit = floor + c * (2.0 - c) * (1.0 - floor)
+    (lit * 255.0 + 0.5).to_u8().to_u32()
+}
+
+// One pixel as packed little-endian RGBA. `(vr, vg, vb)` is the accumulated light.
+@inline(always)
+@overflow(wrap)
+priv fn shade_pixel(
+    t: f32,
+    er: f32,
+    eg: f32,
+    eb: f32,
+    vr: f32,
+    vg: f32,
+    vb: f32,
+    exposure: f32,
+) -> u32 {
+    let lr = vr
+    let lg = vg
+    let lb = vb
+    // The display floor is the colour a pixel keeps with no light on it.
+    let floor_r: f32 = 0.0
+    let floor_g: f32 = 0.0
+    let floor_b: f32 = 0.0
+    if t == 0.0 && er == 0.0 && eg == 0.0 && eb == 0.0 {
+        // Unlit obsidian is #101016; faces that catch light show a lit edge.
+        lr = vr * 0.6
+        lg = vg * 0.6
+        lb = vb * 0.6
+        floor_r = 16.0 / 255.0
+        floor_g = 16.0 / 255.0
+        floor_b = 22.0 / 255.0
+    } else {
+        // Bright emitters bleed into all channels for a white-hot core.
+        let core = (er + eg + eb) * 0.08
+        lr = vr + er + core
+        lg = vg + eg + core
+        lb = vb + eb + core
+        if t > 0.0 && t < 0.9 {
+            // Cool sheen on tinted glass.
+            floor_r = 0.03
+            floor_g = 0.05
+            floor_b = 0.08
+        }
+    }
+    let px_r = shade(lr, exposure, floor_r)
+    let px_g = shade(lg, exposure, floor_g)
+    let px_b = shade(lb, exposure, floor_b)
+    px_r | (px_g << 8u32) | (px_b << 16u32) | (255u32 << 24u32)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn tonemap(
+    acc_r: [f32],
+    acc_g: [f32],
+    acc_b: [f32],
+    emit_r: [f32],
+    emit_g: [f32],
+    emit_b: [f32],
+    trans_cell: [f32],
+    mut fb_rgba: [u8],
+    w: u32,
+    h: u32,
+    stride: u32,
+    pad: u32,
+    exposure: f32,
+) -> u32 {
+    // Shared-length views, as in `march_rays`. A view per row instead makes LLVM emit a
+    // vectorised bounds pre-check that costs 1 KB.
+    let cells = (stride * (h + pad * 2u32)).to_u64()
+    let pixels = (w * h).to_u64()
+    let t_p = trans_cell[0u64..cells]
+    let er_p = emit_r[0u64..cells]
+    let eg_p = emit_g[0u64..cells]
+    let eb_p = emit_b[0u64..cells]
+    let ar = acc_r[0u64..pixels]
+    let ag = acc_g[0u64..pixels]
+    let ab = acc_b[0u64..pixels]
+    let hash: u32 = 2166136261u32
+    for y in 0u32..h {
+        let row: u32 = (y + pad) * stride + pad
+        for x in 0u32..w {
+            let cell = (row + x).to_u64()
+            let i = (y * w + x).to_u64()
+            let px = shade_pixel(
+                t_p[cell],
+                er_p[cell],
+                eg_p[cell],
+                eb_p[cell],
+                ar[i],
+                ag[i],
+                ab[i],
+                exposure,
+            )
+            // Store the four bytes and fold each into the FNV-1a checksum.
+            let at = i * 4u64
+            for byte in 0u32..4u32 {
+                let value = (px >> (byte * 8u32)) & 255u32
+                fb_rgba[at + byte.to_u64()] = value.to_u8()
+                hash = (hash ^ value) * 16777619u32
+            }
+        }
+    }
+    hash
+}
+
+// mode: 0 neon light, 1 obsidian wall, 2 tinted glass, 3 eraser. Returns cells changed.
+@inline(always)
+@overflow(wrap)
+priv fn brush(
+    mut emit_r: [f32],
+    mut emit_g: [f32],
+    mut emit_b: [f32],
+    mut trans_cell: [f32],
+    stride: u32,
+    pad: u32,
+    w: u32,
+    h: u32,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+    trans: f32,
+    mode: u32,
+) -> u32 {
+    if mode > 3u32 {
+        return 0u32
+    }
+    let new_r: f32 = 0.0
+    let new_g: f32 = 0.0
+    let new_b: f32 = 0.0
+    let new_t: f32 = 0.955
+    if mode == 0u32 {
+        new_r = r
+        new_g = g
+        new_b = b
+    } else if mode == 1u32 {
+        new_t = 0.0
+    } else if mode == 2u32 {
+        new_r = r * 0.18
+        new_g = g * 0.18
+        new_b = b * 0.18
+        new_t = trans
+    }
+    let reach = radius * radius
+    let changed: u32 = 0u32
+    for y in 0u32..h {
+        let dy = y.to_f32() - cy
+        let row: u32 = (y + pad) * stride + pad
+        for x in 0u32..w {
+            let dx = x.to_f32() - cx
+            if dx * dx + dy * dy <= reach {
+                let cell = (row + x).to_u64()
+                emit_r[cell] = new_r
+                emit_g[cell] = new_g
+                emit_b[cell] = new_b
+                trans_cell[cell] = new_t
+                changed += 1u32
+            }
+        }
+    }
+    changed
+}
+
+/// Renders one GI frame into the `acc` planes and refreshes the `bounce` planes.
+@overflow(wrap)
+@export("render_gi_frame")
+pub fn render_gi_frame(
+    emit_r: [f32],
+    emit_g: [f32],
+    emit_b: [f32],
+    trans_cell: [f32],
+    mut bounce_r: [f32],
+    mut bounce_g: [f32],
+    mut bounce_b: [f32],
+    mut acc_r: [f32],
+    mut acc_g: [f32],
+    mut acc_b: [f32],
+    ray_offsets: [i32],
+    w: u32,
+    h: u32,
+    stride: u32,
+    pad: u32,
+    n_rays: u32,
+    n_steps: u32,
+    blend: f32,
+    bounce_gain: f32,
+) -> u32 {
+    gi_frame(
+        emit_r,
+        emit_g,
+        emit_b,
+        trans_cell,
+        mut bounce_r,
+        mut bounce_g,
+        mut bounce_b,
+        mut acc_r,
+        mut acc_g,
+        mut acc_b,
+        ray_offsets,
+        w,
+        h,
+        stride,
+        pad,
+        n_rays,
+        n_steps,
+        blend,
+        bounce_gain,
+    )
+}
+
+/// Writes `w * h` RGBA pixels and returns their FNV-1a checksum.
+@overflow(wrap)
+@export("tonemap_rgba")
+pub fn tonemap_rgba(
+    acc_r: [f32],
+    acc_g: [f32],
+    acc_b: [f32],
+    emit_r: [f32],
+    emit_g: [f32],
+    emit_b: [f32],
+    trans_cell: [f32],
+    mut fb_rgba: [u8],
+    w: u32,
+    h: u32,
+    stride: u32,
+    pad: u32,
+    exposure: f32,
+) -> u32 {
+    tonemap(
+        acc_r,
+        acc_g,
+        acc_b,
+        emit_r,
+        emit_g,
+        emit_b,
+        trans_cell,
+        mut fb_rgba,
+        w,
+        h,
+        stride,
+        pad,
+        exposure,
+    )
+}
+
+/// Stamps a circle of light, wall, glass or air centred on interior pixel `(cx, cy)`.
+@overflow(wrap)
+@export("paint_brush")
+pub fn paint_brush(
+    mut emit_r: [f32],
+    mut emit_g: [f32],
+    mut emit_b: [f32],
+    mut trans_cell: [f32],
+    stride: u32,
+    pad: u32,
+    w: u32,
+    h: u32,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+    trans: f32,
+    mode: u32,
+) -> u32 {
+    brush(
+        mut emit_r,
+        mut emit_g,
+        mut emit_b,
+        mut trans_cell,
+        stride,
+        pad,
+        w,
+        h,
+        cx,
+        cy,
+        radius,
+        r,
+        g,
+        b,
+        trans,
+        mode,
+    )
+}
+
+/// Heap allocations made so far, for the page's live zero-allocation readout.
+@export("probe_heap_allocs")
+pub fn probe_heap_allocs() -> u64 {
+    std.perf.heap_allocs()
+}
+
+/// Deliberately checked addition: overflow traps even in a release build.
+@export("trigger_overflow_trap")
+pub fn trigger_overflow_trap(a: i32, b: i32) -> i32 {
+    a + b
+}

@@ -1,0 +1,14 @@
+{
+  "simd": {
+    "file": "bloodglow_simd.wasm",
+    "rawBytes": 11261,
+    "gzipBytes": 4333,
+    "sha256": "d238efe612e4244104edc55ec8b64fa2079c8065cee7e6db6c6f14e9a26e79b2"
+  },
+  "scalar": {
+    "file": "bloodglow_scalar.wasm",
+    "rawBytes": 12207,
+    "gzipBytes": 4748,
+    "sha256": "2bdcfc6143c80be6ca187d8849828320bde149ff7891962a1a322d7ecd50ac84"
+  }
+}
