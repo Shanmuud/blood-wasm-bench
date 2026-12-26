@@ -439,23 +439,26 @@ test('the worker loop replays early messages, yields between frames and stops wh
   const scope = { postMessage: (m) => log.push(m.type) };
   const other = [];
   const stop = startWorker(scope, async () => core, (m) => other.push(m.type));
-  scope.onmessage({ data: { type: 'init' } });
-  scope.onmessage({ data: { type: 'trap' } });
-  const settle = () => new Promise((r) => setTimeout(r, 30));
-  await settle();
-  assert.deepEqual(log, ['init']);
-  assert.deepEqual(other, ['trap']);
-  assert.ok(steps > 1, 'loop runs');
-  scope.onmessage({ data: { type: 'pause' } });
-  await settle();
-  const stopped = steps;
-  await settle();
-  assert.equal(steps, stopped, 'loop stopped');
-  core.step = () => { throw new Error('kaboom'); };
-  scope.onmessage({ data: { type: 'init' } });
-  await settle();
-  assert.equal(log.at(-1), 'fatal');
-  stop();
+  try {
+    scope.onmessage({ data: { type: 'init' } });
+    scope.onmessage({ data: { type: 'trap' } });
+    const settle = () => new Promise((r) => setTimeout(r, 30));
+    await settle();
+    assert.deepEqual(log, ['init']);
+    assert.deepEqual(other, ['trap']);
+    assert.ok(steps > 1, 'loop runs');
+    scope.onmessage({ data: { type: 'pause' } });
+    await settle();
+    const stopped = steps;
+    await settle();
+    assert.equal(steps, stopped, 'loop stopped');
+    core.step = () => { throw new Error('kaboom'); };
+    scope.onmessage({ data: { type: 'init' } });
+    await settle();
+    assert.equal(log.at(-1), 'fatal');
+  } finally {
+    stop();
+  }
 });
 
 // ---------------------------------------------------------------- WASM backend

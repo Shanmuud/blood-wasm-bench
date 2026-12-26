@@ -49,6 +49,8 @@ node tests/verify_ui.mjs    # page, workers and protocol
 ./script/test               # repository test suite
 ```
 
+The UI tests need Node 22.12 or later (tested on Node 24) and no npm packages.
+
 ## Methodology
 
 - Blood and JavaScript each run in their own Web Worker, unthrottled, so a slow frame on one side
