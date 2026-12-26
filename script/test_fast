@@ -4,7 +4,8 @@ cd "$(dirname "$0")/.."
 echo "[test_fast] verifying engines and UI..."
 node tests/verify_engine.mjs
 if [ -f "tests/verify_ui.mjs" ]; then
-  node tests/verify_ui.mjs
+  # Force-exit: the UI worker tests leave a MessageChannel open, which would hang the run.
+  node --test-force-exit tests/verify_ui.mjs
 else
   echo "[test_fast] tests/verify_ui.mjs not present yet, skipping UI checks"
 fi

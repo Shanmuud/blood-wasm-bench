@@ -2,9 +2,10 @@
 // plus the ray table and scene presets both engines share.
 //
 // Inside the march only the throughput is rounded to f32, because it decides where a ray stops.
-// Radiance and tonemapping run in ordinary doubles, which V8 runs far faster than Math.fround
-// chains. Results stay within 1e-4 of the Blood engine and within 1 RGBA step
-// (tests/verify_engine.mjs holds both bounds). Change the two engines together.
+// Radiance accumulates in ordinary doubles, which V8 runs far faster than Math.fround chains,
+// so `acc` stays within 1e-4 of the Blood engine and pixels within 1 RGBA step. Tonemapping and
+// the brush round like the Blood code and are bit-exact for the same input planes.
+// tests/verify_engine.mjs holds all of these. Change the two engines together.
 
 export const W = 192;
 export const H = 108;
@@ -128,9 +129,10 @@ const SHEEN_B = f(0.08);
 
 // Algebraic Reinhard and quadratic gamma over a display floor, rounded to a byte.
 function shade(v, exposure, floor) {
-  const m = v * exposure;
-  const c = m / (1 + m);
-  const scaled = (floor + c * (2 - c) * (1 - floor)) * 255 + 0.5;
+  const m = f(v * exposure);
+  const c = f(m / f(1 + m));
+  const lit = f(floor + f(f(c * f(2 - c)) * f(1 - floor)));
+  const scaled = f(f(lit * 255) + 0.5);
   return scaled >= 255 ? 255 : scaled > 0 ? scaled | 0 : 0;
 }
 
@@ -157,17 +159,17 @@ export function tonemapRgbaJs(
       let floorG = 0;
       let floorB = 0;
       if (t === 0 && er === 0 && eg === 0 && eb === 0) {
-        vr *= EDGE_LIGHT;
-        vg *= EDGE_LIGHT;
-        vb *= EDGE_LIGHT;
+        vr = f(vr * EDGE_LIGHT);
+        vg = f(vg * EDGE_LIGHT);
+        vb = f(vb * EDGE_LIGHT);
         floorR = OBSIDIAN_RG;
         floorG = OBSIDIAN_RG;
         floorB = OBSIDIAN_B;
       } else {
-        const core = (er + eg + eb) * CORE;
-        vr += er + core;
-        vg += eg + core;
-        vb += eb + core;
+        const core = f(f(f(er + eg) + eb) * CORE);
+        vr = f(f(vr + er) + core);
+        vg = f(f(vg + eg) + core);
+        vb = f(f(vb + eb) + core);
         if (t > 0 && t < GLASS_BELOW) {
           floorR = SHEEN_R;
           floorG = SHEEN_G;

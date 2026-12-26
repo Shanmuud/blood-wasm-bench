@@ -294,6 +294,23 @@ test('SIMD matches scalar bit for bit and Fair JS within 1e-4 and 1 RGBA step', 
   assert.ok(worst.jsRgba <= 1, `Fair JS pixels differ by ${worst.jsRgba}`)
 })
 
+test('given the same planes, the JS tonemap matches WASM byte for byte', () => {
+  const simd = wasmEngine('simd')
+  const js = jsEngine()
+  for (const preset of gi.PRESETS) {
+    gi.populatePreset(preset, simd.v.er, simd.v.eg, simd.v.eb, simd.v.t)
+    for (const stroke of STROKES) simd.paint(...stroke)
+    gi.buildRayOffsets(24, 36, STRIDE, 0, simd.v.rays.subarray(0, 24 * 36))
+    simd.render(24, 36, 1, 1)
+    simd.render(24, 36, 0.25, 1)
+    for (const plane of ['er', 'eg', 'eb', 't', 'ar', 'ag', 'ab']) js.v[plane].set(simd.v[plane])
+    for (const exposure of [0.35, 1, 1.6, 4.2]) {
+      assert.equal(js.tonemap(exposure), simd.tonemap(exposure), `${preset} checksum at ${exposure}`)
+      assert.equal(maxAbsError(js.v.fb, simd.v.fb), 0, `${preset} pixels at ${exposure}`)
+    }
+  }
+})
+
 // ---- benchmark -------------------------------------------------------------------------
 
 // Each engine runs in its own worker, as on the page. In a shared isolate the WASM engines'
