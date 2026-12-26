@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Real-time 2D global illumination on the CPU: Blood WebAssembly vs plain JavaScript, split screen. No WebGL.">
+<meta name="color-scheme" content="dark">
+<title>BLOODGLOW: Blood WASM vs JavaScript light painter</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5' fill='%23ff2244'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<canvas id="stage" aria-label="Light-painting canvas. Drag to paint neon light; right-drag to paint walls.">This benchmark needs a browser with canvas and module Web Workers.</canvas>
+
+<div id="divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Split between Blood WASM and Fair JS" aria-valuemin="0" aria-valuemax="100" aria-valuenow="55">
+  <span class="tag tag-blood" aria-hidden="true">BLOOD</span>
+  <span class="grip" aria-hidden="true">◂▸</span>
+  <span class="tag tag-js" aria-hidden="true">JS</span>
+</div>
+
+<header class="hud">
+  <section class="pill pill-blood" aria-label="Blood WASM telemetry">
+    <strong>BLOOD WASM</strong>
+    <span id="blood-stats">loading…</span>
+  </section>
+  <section class="pill pill-scope" aria-label="Frame times and parity">
+    <h1>BLOODGLOW</h1>
+    <canvas id="scope" width="480" height="80" aria-label="Frame-time oscilloscope: crimson trace is Blood, amber trace is JavaScript, grey line is 16.7 ms"></canvas>
+    <button type="button" id="parity" aria-live="polite" title="Both engines re-render the current scene without the orb, from clean buffers, and every pixel is compared.">PARITY · checking</button>
+  </section>
+  <section class="pill pill-js" aria-label="JavaScript telemetry">
+    <strong>FAIR JS (Float32Array)</strong>
+    <span id="js-stats">loading…</span>
+  </section>
+</header>
+
+<p id="wasm-status" class="note" role="status" hidden></p>
+<p id="toast" class="note" role="status"></p>
+
+<nav class="dock" aria-label="Controls">
+  <div class="group">
+    <button type="button" id="simd-toggle" class="simd" aria-pressed="true" title="Swap Blood between its SIMD128 and scalar builds">SIMD128: ON</button>
+  </div>
+  <div class="group" role="group" aria-label="Rays per pixel">
+    <span class="legend" aria-hidden="true">RAYS</span>
+    <button type="button" data-rays="12">12</button>
+    <button type="button" data-rays="16">16</button>
+    <button type="button" data-rays="24">24</button>
+    <button type="button" data-rays="32">32</button>
+    <button type="button" data-rays="48">48</button>
+  </div>
+  <div class="group" role="group" aria-label="Brush">
+    <button type="button" data-tool="neon">Neon</button>
+    <button type="button" data-color="crimson" class="swatch crimson" aria-label="Neon crimson"></button>
+    <button type="button" data-color="cyan" class="swatch cyan" aria-label="Neon cyan"></button>
+    <button type="button" data-color="amber" class="swatch amber" aria-label="Neon amber"></button>
+    <button type="button" data-color="bone" class="swatch bone" aria-label="Neon bone white"></button>
+    <button type="button" data-tool="wall">Wall</button>
+    <button type="button" data-tool="glass">Glass</button>
+    <button type="button" data-tool="eraser">Eraser</button>
+  </div>
+  <div class="group" role="group" aria-label="Brush size">
+    <button type="button" data-size="s" aria-label="S, small brush">S</button>
+    <button type="button" data-size="m" aria-label="M, medium brush">M</button>
+    <button type="button" data-size="l" aria-label="L, large brush">L</button>
+  </div>
+  <div class="group" role="group" aria-label="Scene presets">
+    <button type="button" data-preset="atrium">Atrium</button>
+    <button type="button" data-preset="double-slit">Double Slit</button>
+    <button type="button" data-preset="prism">Prism</button>
+    <button type="button" data-preset="labyrinth">Labyrinth</button>
+    <button type="button" data-preset="clear">Clear</button>
+  </div>
+  <div class="group" role="group" aria-label="Rendering options">
+    <button type="button" id="orb-toggle" aria-pressed="true">Orb</button>
+    <button type="button" id="bounce-toggle" aria-pressed="true">Bounce GI</button>
+    <button type="button" id="temporal-toggle" aria-pressed="true">Temporal</button>
+  </div>
+  <div class="group" role="group" aria-label="View">
+    <button type="button" data-view="split">Split</button>
+    <button type="button" data-view="blood">Blood</button>
+    <button type="button" data-view="js">JS</button>
+  </div>
+  <div class="group">
+    <button type="button" id="prove-toggle" class="prove" aria-expanded="false" aria-controls="drawer">Prove It</button>
+    <button type="button" id="snapshot-btn">Snapshot PNG</button>
+    <button type="button" id="copy-btn">Copy Stats</button>
+  </div>
+</nav>
+
+<aside id="drawer" aria-label="Prove It: code, telemetry and trap lab" hidden>
+  <div class="drawer-head">
+    <h2>Prove It: code, telemetry &amp; Blood Trap Lab</h2>
+    <button type="button" id="drawer-close" aria-label="Close drawer">✕</button>
+  </div>
+
+  <div class="kernels">
+    <figure>
+      <figcaption>Blood: 4 pixels march one ray in lockstep (<code>f32x4</code>). Excerpt from <code>bloodglow/src/main.blood</code>.</figcaption>
+<pre tabindex="0" aria-label="Blood inner loop"><code>for s in 0u32..n_steps {
+    let at = (base + ray_offsets[(first + s).to_u64()]).to_u64()
+    let er = std.simd.f32x4.load_slice(er_p, at)
+    let eg = std.simd.f32x4.load_slice(eg_p, at)
+    let eb = std.simd.f32x4.load_slice(eb_p, at)
+    er += std.simd.f32x4.load_slice(br_p, at) * gain
+    eg += std.simd.f32x4.load_slice(bg_p, at) * gain
+    eb += std.simd.f32x4.load_slice(bb_p, at) * gain
+    rad_r += through * er
+    rad_g += through * eg
+    rad_b += through * eb
+    through = through * std.simd.f32x4.load_slice(t_p, at)
+    let alive = through > eps
+    if !std.simd.boolx4.any(alive) {
+        break
+    }
+    through = std.simd.f32x4.select(alive, through, zero)
+}</code></pre>
+    </figure>
+    <figure>
+      <figcaption>Fair JS: the <code>Float32Array</code> function running in Worker 2 right now.</figcaption>
+<pre tabindex="0" aria-label="JavaScript kernel"><code id="js-code">loading…</code></pre>
+    </figure>
+  </div>
+
+  <dl class="proof">
+    <div><dt><code>std.perf.heap_allocs()</code> delta</dt><dd id="alloc-counter">waiting for WASM</dd></div>
+    <div><dt>WASM host imports</dt><dd id="imports-count">waiting for WASM</dd></div>
+    <div><dt>Latest frame checksums (different frames, so they differ; see the parity pill)</dt><dd id="frame-hashes">…</dd></div>
+  </dl>
+
+  <h3>Trap lab</h3>
+  <p>Add 1 to <code>i32::MAX</code> inside the release binary and see what happens.</p>
+  <button type="button" id="trap-btn" class="prove" disabled>Trip Checked-Overflow Trap</button>
+  <pre id="trap-output" role="status"></pre>
+
+  <h3>Methodology</h3>
+  <p>Both engines run unthrottled in separate Web Workers on identical scenes and ray tables. Each writes into one preallocated framebuffer (for Blood, a <code>Uint8ClampedArray</code> view of linear memory); the worker copies it once into a recycled transferable buffer, and <code>putImageData</code> uploads it to the canvas.</p>
+  <p>The ms figure times only the render and tone-map kernels. FPS is engine throughput, so it can exceed your screen's refresh rate. The JS kernel does its radiance maths in ordinary doubles and rounds only the ray throughput to <code>f32</code>, so a pixel can differ from Blood's by 1/255; the parity pill reports the largest difference. If you can make the baseline faster, please send a pull request.</p>
+  <p>
+    <a href="https://github.com/Shanmuud/blood-wasm-bench" rel="noopener" target="_blank">Source on GitHub</a>
+    <a href="https://blood-lang.org" rel="noopener" target="_blank">blood-lang.org</a>
+  </p>
+  <label for="summary-output">Last copied summary</label>
+  <textarea id="summary-output" rows="6" readonly></textarea>
+</aside>
+</body>
+</html>
